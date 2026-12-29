@@ -415,4 +415,71 @@ def test_multi_account_stats_apy_with_end_date(tmp_path):
     assert apy_without != 0.0
 
 
+@pytest.mark.parametrize("account", ["1111", "1111,2222"])
+@pytest.mark.parametrize("output_format", ["table", "json"])
+def test_yearly_cohort_positions(tmp_path, capsys, account, output_format):
+    # One cohort in 2024 and two in 2025, each fully invested in its own fund
+    csv_content = """Datum;Konto;Typ av transaktion;Värdepapper/beskrivning;Antal;Kurs;Belopp;Courtage;Valuta;ISIN;Resultat
+2024-05-15;1111;Insättning;Deposit;-;-;1000;0;SEK;;-
+2024-05-16;1111;Köp;Mock Fund A;10;100;-1000;0;SEK;MOCKA;-
+2025-03-15;1111;Insättning;Deposit;-;-;2000;0;SEK;;-
+2025-03-16;1111;Köp;Mock Fund B;10;200;-2000;0;SEK;MOCKB;-
+2025-08-15;1111;Insättning;Deposit;-;-;3000;0;SEK;;-
+2025-08-16;1111;Köp;Mock Fund C;10;300;-3000;0;SEK;MOCKC;-
+"""
+    csv_file = tmp_path / "yearly_positions.csv"
+    csv_file.write_text(csv_content, encoding="utf-8")
 
+    db_file = tmp_path / "yearly_positions.db"
+    db = DatabaseHandler(db_file)
+
+    parser = DataParser(db)
+    parser.add_data(str(csv_file))
+    parser.process_transactions()
+
+    cur = db.get_cursor()
+    for asset_id, price in ((1, 100.0), (2, 200.0), (3, 300.0)):
+        cur.execute(
+            "INSERT OR REPLACE INTO asset_prices (asset_id, price_date, price, source) VALUES (?, '2025-12-31', ?, 'external')",
+            (asset_id, price)
+        )
+    db.commit()
+
+    args = argparse.Namespace(
+        database=str(db_file),
+        account=account,
+        period='year',
+        deposits='current',
+        accumulated=False,
+        update_prices='never',
+        update_all=False,
+        force=False,
+        apy_mode='mwrr',
+        as_of='2025-12-31',
+        cohorts_start=None,
+        cohorts_end=None,
+        from_date=None,
+        to=None,
+        positions=True,
+        summary=False,
+        format=output_format,
+        quiet=True
+    )
+
+    assert stats(args) == 0
+    captured = capsys.readouterr()
+
+    if output_format == "json":
+        cohorts = json.loads(captured.out)["cohorts"]
+        assert [c["date"] for c in cohorts] == ["2024-01-01", "2025-01-01"]
+        assert [h["asset"] for h in cohorts[0]["holdings"]] == ["Mock Fund A"]
+        assert [h["asset"] for h in cohorts[1]["holdings"]] == ["Mock Fund C", "Mock Fund B"]
+        for cohort in cohorts:
+            assert sum(h["market_value"] for h in cohort["holdings"]) == pytest.approx(cohort["value"])
+    else:
+        assert "Holdings: None" not in captured.out
+        year_2024, year_2025 = captured.out.split("\n2025\n")
+        assert "Mock Fund A" in year_2024
+        assert "Mock Fund B" not in year_2024 and "Mock Fund C" not in year_2024
+        assert "Mock Fund B" in year_2025 and "Mock Fund C" in year_2025
+        assert "Mock Fund A" not in year_2025

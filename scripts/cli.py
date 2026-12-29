@@ -372,7 +372,7 @@ def calc_period_apy(start_val, end_val, period_dep, period_with, days, apy_mode)
         return 0.0
 
 
-def get_stats_holdings(db, cohort_month=None, cohorts_start=None, cohorts_end=None, accounts=None):
+def get_stats_holdings(db, cohorts_start=None, cohorts_end=None, accounts=None):
     cur = db.get_cursor()
     
     # Resolve accounts
@@ -393,16 +393,12 @@ def get_stats_holdings(db, cohort_month=None, cohorts_start=None, cohorts_end=No
         WHERE ca.account IN ({placeholders}) AND ca.amount > 0.0001
     """
     
-    if cohort_month is not None:
-        query += " AND ca.month = ?"
-        params.append(cohort_month.isoformat() if hasattr(cohort_month, 'isoformat') else str(cohort_month))
-    else:
-        if cohorts_start is not None:
-            query += " AND ca.month >= ?"
-            params.append(cohorts_start.isoformat() if hasattr(cohorts_start, 'isoformat') else str(cohorts_start))
-        if cohorts_end is not None:
-            query += " AND ca.month <= ?"
-            params.append(cohorts_end.isoformat() if hasattr(cohorts_end, 'isoformat') else str(cohorts_end))
+    if cohorts_start is not None:
+        query += " AND ca.month >= ?"
+        params.append(cohorts_start.isoformat() if hasattr(cohorts_start, 'isoformat') else str(cohorts_start))
+    if cohorts_end is not None:
+        query += " AND ca.month <= ?"
+        params.append(cohorts_end.isoformat() if hasattr(cohorts_end, 'isoformat') else str(cohorts_end))
             
     query += " GROUP BY a.asset HAVING SUM(ca.amount) > 0.0001 ORDER BY (SUM(ca.amount) * COALESCE(a.latest_price, 0.0)) DESC"
     cur.execute(query, params)
@@ -1045,7 +1041,8 @@ def stats(args):
                         else:
                             cohort_data['deposit'] = row[1]
                         if getattr(args, 'positions', False):
-                            cohort_holdings = get_stats_holdings(active_db, cohort_month=cohort_month, accounts=accounts)
+                            cs, ce = cohort_bounds(cohort_month, period)
+                            cohort_holdings = get_stats_holdings(active_db, cohorts_start=cs, cohorts_end=ce, accounts=accounts)
                             for h in cohort_holdings:
                                 check_price_staleness(h['asset'], h['price_date'], target_end_date or date.today(), warnings)
                             total_assets_val = sum(h['market_value'] for h in cohort_holdings)
@@ -1138,7 +1135,8 @@ def stats(args):
                                 logging.error(f"Failed to calculate risk metrics for cohort {cohort_month}: {e}")
                         
                         if getattr(args, 'positions', False):
-                            cohort_holdings = get_stats_holdings(active_db, cohort_month=cohort_month, accounts=accounts)
+                            cs, ce = cohort_bounds(cohort_month, period)
+                            cohort_holdings = get_stats_holdings(active_db, cohorts_start=cs, cohorts_end=ce, accounts=accounts)
                             for h in cohort_holdings:
                                 check_price_staleness(h['asset'], h['price_date'], target_end_date or date.today(), warnings)
                             if cohort_holdings:
